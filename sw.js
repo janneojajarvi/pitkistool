@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pitkistool-v10';
+const CACHE_NAME = 'pitkistool-v11';
 const ASSETS = [
   './',
   './index.html',
