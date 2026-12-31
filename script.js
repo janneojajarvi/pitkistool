@@ -143,6 +143,103 @@ function getPitchValue(noteName) {
     return val;  
 }  
 
+
+// --- Melodiastemman erotus hakuihin ---
+// Korjattu fsfolkdiktning-aineisto sisältää kaikki stemmat (V:1, V:2, ...)
+// ja rivinsisäisiä sävellajinvaihdoksia ([K:...]). Haut arvioivat vain
+// melodiaa, joten niille erotetaan V:1-stemma (tai nimetön stemma, jos
+// stemmamerkintöjä ei ole). Otsikoiden, huomautusten ja koristeiden
+// kirjaimia ei lasketa nuoteiksi.
+function melodyBodyLines(abc) {
+    if (!abc) return [];
+    abc = abc.replace(/\\\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\\//g, '/');
+    // Melodiastemma on V:1, tai ensimmäinen nimetty stemma (esim. V:T1
+    // folkwiki-aineistossa), jos V:1-stemmaa ei ole.
+    var voiceIds = [];
+    var voiceRe = /(?:^|\[)V:\s*([^\s\]]+)/gm;
+    var vm0;
+    while ((vm0 = voiceRe.exec(abc)) !== null) {
+        if (voiceIds.indexOf(vm0[1]) === -1) voiceIds.push(vm0[1]);
+    }
+    var melodyVoice = voiceIds.indexOf('1') !== -1 ? '1' : (voiceIds[0] || '1');
+    var lines = [];
+    var inMusic = false;
+    var currentVoice = melodyVoice;
+    abc.split('\n').forEach(function(line) {
+        if (/^K:/.test(line)) { inMusic = true; return; }
+        if (!inMusic) return;
+        if (line.indexOf('%%') === 0) return;
+        var voiceHeader = line.match(/^V:\s*(\S+)/);
+        if (voiceHeader) { currentVoice = voiceHeader[1]; return; }
+        if (/^[A-Za-z]:/.test(line)) return; // w:/W: sanoitukset ym.
+        // [V:n]-merkinnät voivat olla myös rivin keskellä
+        var parts = line.split(/(\[V:[^\]]*\])/);
+        var kept = '';
+        parts.forEach(function(part) {
+            var vm = part.match(/^\[V:\s*([^\s\]]+)/);
+            if (vm) { currentVoice = vm[1]; return; }
+            if (currentVoice === melodyVoice) kept += part;
+        });
+        if (!kept.trim()) return;
+        kept = kept.replace(/%\d+/g, '');   // vanhan aineiston tahtinumerot
+        kept = kept.replace(/%.*$/, '');    // kommentit
+        if (kept.trim()) lines.push(kept);
+    });
+    return lines;
+}
+
+// Melodian sävelkorkeudet (C=0, c=12) järjestyksessä. Soinnusta otetaan
+// ylin sävel, korunuotit lasketaan mukaan. Sävellajin etumerkit,
+// tahdin sisäiset tilapäiset etumerkit ja [K:...]-vaihdokset huomioidaan.
+function melodyPitches(abc) {
+    if (!abc) return [];
+    abc = abc.replace(/\\\\n/g, '\n').replace(/\\n/g, '\n');
+    var keyMatch = abc.match(/^K:[ \t]*([A-G][b#]?)[ \t]*([A-Za-z]*)/m);
+    var kacc = keyMatch ? hae5KeyAccidentals(keyMatch[1], (keyMatch[2] || '').toLowerCase()) : {};
+    var body = melodyBodyLines(abc).join('\n')
+        .replace(/"[^"]*"/g, '')   // huomautukset ja sointumerkit
+        .replace(/![^!]*!/g, '');  // koristeet
+    var barAcc = {};
+    var pitches = [];
+    function pitchOf(noteStr) {
+        var m = noteStr.match(/^(\^\^|__|[\^_=])?([A-Ga-g])([,']*)/);
+        var v = getPitchValue(m[2]);
+        for (var i = 0; i < m[3].length; i++) v += (m[3][i] === "'") ? 12 : -12;
+        var accKey = m[2].toUpperCase() + '_' + Math.floor(v / 12);
+        if (m[1]) {
+            var delta = {'^':1, '^^':2, '_':-1, '__':-2, '=':0}[m[1]];
+            barAcc[accKey] = delta;
+            v += delta;
+        } else if (barAcc[accKey] !== undefined) {
+            v += barAcc[accKey];
+        } else if (kacc[m[2].toUpperCase()]) {
+            v += kacc[m[2].toUpperCase()];
+        }
+        return v;
+    }
+    var tokenRe = /(\[K:[^\]]*\])|(\[[A-Za-z]:[^\]]*\])|(\|)|((?:\^\^|__|[\^_=])?[A-Ga-g][,']*(?:\d+(?:\/\d*)?|\/\d*)?-?)|(\[[^\]]+\](?:\d+(?:\/\d*)?|\/\d*)?-?)|(.)/g;
+    var m;
+    while ((m = tokenRe.exec(body)) !== null) {
+        if (m[1]) { // sävellajin vaihdos
+            var km = m[1].match(/^\[K:\s*([A-G][b#]?)[ \t]*([A-Za-z]*)/);
+            if (km) {
+                kacc = hae5KeyAccidentals(km[1], (km[2] || '').toLowerCase());
+                barAcc = {};
+            }
+        } else if (m[3]) { // tahtiviiva nollaa tilapäiset etumerkit
+            barAcc = {};
+        } else if (m[4]) { // yksittäinen nuotti
+            pitches.push(pitchOf(m[4]));
+        } else if (m[5]) { // sointu: melodia = ylin sävel
+            var inner = m[5].substring(1, m[5].indexOf(']'));
+            var chordPitches = (inner.match(/(?:\^\^|__|[\^_=])?[A-Ga-g][,']*/g) || []).map(pitchOf);
+            if (chordPitches.length) pitches.push(Math.max.apply(null, chordPitches));
+        }
+        // muut merkit (tauot, kaaret, koristeet) ohitetaan
+    }
+    return pitches;
+}
+
 function getFilteredLibrary() {
     var filterValue = document.getElementById('sourceFilter').value;
     if (filterValue === "Kaikki") return window.harpLibrary;
@@ -303,7 +400,8 @@ var allowedD = harmonicOpen
   
 
 // Sävellajien etumerkit (mitkä nuotit ylennetään/alennetaan automaattisesti)  
-var keyAccidentals = {}; 
+var keyAccidentals = {};
+var initialKeyAccidentals = {};
 var barAccidentals = {}; 
   
 var lines = raw.split('\n');  
@@ -314,6 +412,10 @@ var line = lines[i].replace(/\\s*$/, '');
 if (line.trim().startsWith('w:')) continue;
 
 if (/^[A-Z]:/.test(line) && !line.startsWith('|:')) {
+ if (line.startsWith("V:")) {
+keyAccidentals = initialKeyAccidentals;
+barAccidentals = {};
+}
  if (line.startsWith("Q:")) {
 finalAbc += "Q:1/4=" + tempoSlider.value + "\n";
 continue;
@@ -326,7 +428,8 @@ continue;
        var keyBase = keyMatch[1];         // Esim. "E"
         var modeStr = keyMatch[2].trim();   // Esim. "min"
                
-                keyAccidentals = getKeyAccidentals(keyBase, modeStr);
+                keyAccidentals = hae5KeyAccidentals(keyBase, modeStr);
+                initialKeyAccidentals = keyAccidentals;
             }  
             
 
@@ -337,65 +440,69 @@ finalAbc += line + "\n";
 continue;
 }
 
-var wLine = "w:";  
-    var foundNotes = false;  
-    // if (line.includes('|')) barAccidentals = {};
-    var noteRegex = /([|])|([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/g;  
-    var match;  
-      
-    while ((match = noteRegex.exec(line)) !== null) {  
-        foundNotes = true;  
-        // Jos kyseessä on tahtiviiva (match[1]), nollataan etumerkit
-    if (match[1] === '|') {
-        barAccidentals = {};
-        continue; // Siirrytään seuraavaan merkkiin
+var wLine = "w:";
+    var foundNotes = false;
+    // Huomautusten, koristeiden ja rivinsisäisten kenttien kirjaimia ei
+    // lasketa nuoteiksi. [K:...]-vaihdos päivittää sävellajin etumerkit,
+    // sointu saa yhden symbolin (ylin sävel), korunuoteille ei symbolia.
+    var scanLine = line.replace(/"[^"]*"/g, '').replace(/![^!]*!/g, '');
+    var noteRegex = /(\[K:[^\]]*\])|(\[[A-Za-z]:[^\]]*\])|(\{[^}]*\})|([|])|(\[[^\]]+\](?:\d+(?:\/\d*)?|\/\d*)?-?)|((?:\^\^|__|[\^_=])?[A-Ga-g][,']*(?:\d+(?:\/\d*)?|\/\d*)?-?)/g;
+    var match;
+    function scanPitch(noteStr) {
+        var nm = noteStr.match(/^(\^\^|__|[\^_=])?([A-Ga-g])([,']*)/);
+        var v = getPitchValue(nm[2]);
+        for (var j = 0; j < nm[3].length; j++) {
+            if (nm[3][j] === ',') v -= 12; if (nm[3][j] === "'") v += 12;
+        }
+        var accKey = nm[2].toUpperCase() + '_' + Math.floor(v / 12);
+        if (nm[1]) {
+            var delta = {'^':1, '^^':2, '_':-1, '__':-2, '=':0}[nm[1]];
+            barAccidentals[accKey] = delta;
+            v += delta;
+        } else if (barAccidentals.hasOwnProperty(accKey)) {
+            v += barAccidentals[accKey];
+        } else if (keyAccidentals[nm[2].toUpperCase()]) {
+            v += keyAccidentals[nm[2].toUpperCase()];
+        }
+        return v;
     }
-        
-        var acc = match[2]; 
-   		var noteName = match[3]; 
-    	var octs = match[4];  
-          
-        var v = getPitchValue(noteName);  
-          
-        // 1. Käytetään sävellajin etumerkkiä, JOS nuotilla ei ole omaa tilapäismerkkiä (^, _, =)  
-        var stepInOctave = noteName.toUpperCase();
-
-if (acc === '^') {
-    v++;
-    barAccidentals[stepInOctave] = 1;
-}
-else if (acc === '_') {
-    v--;
-    barAccidentals[stepInOctave] = -1;
-}
-else if (acc === '=') {
-    barAccidentals[stepInOctave] = 0;
-}
-else {
-
-    if (barAccidentals.hasOwnProperty(stepInOctave)) {
-        v += barAccidentals[stepInOctave];
+    while ((match = noteRegex.exec(scanLine)) !== null) {
+        if (match[1]) { // sävellajin vaihdos rivin sisällä
+            var km2 = match[1].match(/^\[K:\s*([A-G][b#]?)[ \t]*([A-Za-z]*)/);
+            if (km2) {
+                keyAccidentals = hae5KeyAccidentals(km2[1], (km2[2] || '').toLowerCase());
+                barAccidentals = {};
+            }
+            continue;
+        }
+        if (match[2] && /^\[V:/.test(match[2])) { // stemman vaihto
+            keyAccidentals = initialKeyAccidentals;
+            barAccidentals = {};
+            continue;
+        }
+        if (match[2] || match[3]) continue; // muu kenttä tai korunuotti
+        if (match[4]) { // tahtiviiva nollaa tilapäiset etumerkit
+            barAccidentals = {};
+            continue;
+        }
+        var v;
+        if (match[5]) { // sointu: symboli ylimmän sävelen mukaan
+            var innerNotes = match[5].substring(1, match[5].indexOf(']'))
+                .match(/(?:\^\^|__|[\^_=])?[A-Ga-g][,']*/g) || [];
+            if (!innerNotes.length) continue;
+            v = Math.max.apply(null, innerNotes.map(scanPitch));
+        } else {
+            v = scanPitch(match[6]);
+        }
+        foundNotes = true;
+        var step = v + (window.currentOctave * 12) + window.currentTranspose - baseShift;
+        var sym = "×";
+        if (harmonicOpen.indexOf(step) !== -1) sym = "◯";
+        else if (harmonicClosed.indexOf(step) !== -1) sym = "⬤";
+        else if (harmonicHalf.indexOf(step) !== -1) sym = "◒";
+        if (sym === "×") hasErrors = true;
+        wLine += " " + sym;
     }
-    else if (keyAccidentals[stepInOctave]) {
-        v += keyAccidentals[stepInOctave];
-    }
-
-}  
-
-        for (var j = 0; j < octs.length; j++) {  
-            if (octs[j] === ',') v -= 12; if (octs[j] === "'") v += 12;  
-        }  
-          
-        var step = v + (window.currentOctave * 12) + window.currentTranspose - baseShift;  
-          
-        var sym = "×";  
-        if (harmonicOpen.indexOf(step) !== -1) sym = "◯";  
-        else if (harmonicClosed.indexOf(step) !== -1) sym = "⬤";  
-        else if (harmonicHalf.indexOf(step) !== -1) sym = "◒";  
-
-        if (sym === "×") hasErrors = true;  
-        wLine += " " + sym;  
-    }  
     finalAbc += line + "\n";  
     if (foundNotes) finalAbc += wLine + "\n";  
 }  
@@ -1554,7 +1661,7 @@ function hae5ParseDuration(str, unit) {
 // sijainti tahdissa ja fraasinpäätökset. Palauttaa null, jos K:-rivi puuttuu.
 function hae5ParseMelody(abc) {
     if (!abc) return null;
-    if (abc.indexOf('\\n') !== -1) abc = abc.replace(/\\n/g, '\n').replace(/\\\//g, '/');
+    abc = abc.replace(/\\\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\\//g, '/');
     var keyMatch = abc.match(/^K:[ \t]*([A-G][b#]?)[ \t]*([A-Za-z]*)/m);
     if (!keyMatch) return null;
     var root = keyMatch[1];
@@ -1572,20 +1679,11 @@ function hae5ParseMelody(abc) {
         if (mm) beat = 4 / parseInt(mm[2], 10);
     }
 
-    var lines = [];
-    var inMusic = false;
-    abc.split('\n').forEach(function(line) {
-        if (/^K:/.test(line)) { inMusic = true; return; }
-        if (!inMusic) return;
-        if (line.indexOf('%%') === 0 || /^[A-Za-z]:/.test(line)) return;
-        line = line.replace(/%\d+/g, '');   // tahtinumeromerkinnät, musiikki jatkuu
-        line = line.replace(/%.*$/, '');    // kommentit
-        lines.push(line);
-    });
-    var s = lines.join('\n')
+    // Vain melodiastemma (V:1); [K:...]-vaihdokset säilytetään parsintaa varten
+    var s = melodyBodyLines(abc).join('\n')
         .replace(/"[^"]*"/g, '')            // sointumerkit ja huomiot
         .replace(/![^!]*!/g, '')            // koristeet
-        .replace(/\[[A-Za-z]:[^\]]*\]/g, ''); // rivinsisäiset kentät [V:1] ym.
+        .replace(/\[(?![Kk]:)[A-Za-z]:[^\]]*\]/g, ''); // muut rivinsisäiset kentät
 
     var BASE = {C:0, D:2, E:4, F:5, G:7, A:9, B:11};
     var notes = [];
@@ -1632,48 +1730,58 @@ function hae5ParseMelody(abc) {
         return n;
     }
 
-    var tokenRe = /(\|\||:\||\|:|::|\||\[\d|\])|(\(\d+(?::\d+){0,2})|(>+|<+)|([{}])|(\[[^\]]+\](?:\d+(?:\/\d*)?|\/\d*)?)|((?:\^\^|__|[\^_=])?[A-Ga-g][,']*(?:\d+(?:\/\d*)?|\/\d*)?-?)|([zxZX](?:\d+(?:\/\d*)?|\/\d*)?)|(.)/g;
+    var tokenRe = /(\[K:[^\]]*\])|(\|\||:\||\|:|::|\||\[\d|\])|(\(\d+(?::\d+){0,2})|(>+|<+)|([{}])|(\[[^\]]+\](?:\d+(?:\/\d*)?|\/\d*)?-?)|((?:\^\^|__|[\^_=])?[A-Ga-g][,']*(?:\d+(?:\/\d*)?|\/\d*)?-?)|([zxZX](?:\d+(?:\/\d*)?|\/\d*)?)|(.)/g;
     var m;
     while ((m = tokenRe.exec(s)) !== null) {
-        if (m[1]) { // tahtiviiva
-            if (m[1] === ']') continue;
-            if (notes.length && (m[1] === '||' || m[1] === ':|' || m[1] === '::' || m[1][0] === '[')) {
+        if (m[1]) { // sävellajin vaihdos
+            var km = m[1].match(/^\[K:\s*([A-G][b#]?)[ \t]*([A-Za-z]*)/);
+            if (km) {
+                kacc = hae5KeyAccidentals(km[1], (km[2] || '').toLowerCase());
+                barAcc = {};
+            }
+        } else if (m[2]) { // tahtiviiva
+            if (m[2] === ']') continue;
+            if (notes.length && (m[2] === '||' || m[2] === ':|' || m[2] === '::' || m[2][0] === '[')) {
                 notes[notes.length - 1].phraseEnd = true;
             }
             bar++; pos = 0.0; barAcc = {};
-        } else if (m[2]) { // trioli ym.
-            var num = parseInt(m[2].substring(1).split(':')[0], 10);
+        } else if (m[3]) { // trioli ym.
+            var num = parseInt(m[3].substring(1).split(':')[0], 10);
             tupletLeft = num;
             tupletFactor = {2:1.5, 3:2/3, 4:0.75, 5:0.8, 6:2/3, 7:6/7, 8:0.75, 9:2/3}[num] || 1.0;
-        } else if (m[3]) { // pisteellinen rytmi > <
-            var k = m[3].length;
+        } else if (m[4]) { // pisteellinen rytmi > <
+            var k = m[4].length;
             var prevN = notes[notes.length - 1];
-            if (m[3][0] === '>') {
+            if (m[4][0] === '>') {
                 if (prevN) { var extra = prevN.dur * (1 - Math.pow(0.5, k)); prevN.dur += extra; pos += extra; }
                 pendingFactor = Math.pow(0.5, k);
             } else {
                 if (prevN) { var cut = prevN.dur * (1 - Math.pow(0.5, k)); prevN.dur -= cut; pos -= cut; }
                 pendingFactor = 2 - Math.pow(0.5, k);
             }
-        } else if (m[4]) { // korusävelet { }
-            grace = (m[4] === '{');
-        } else if (m[5]) { // sointu: melodia = ylin sävel
-            var inner = m[5];
-            var durM = inner.match(/\](\d+(?:\/\d*)?|\/\d*)?$/);
+        } else if (m[5]) { // korusävelet { }
+            grace = (m[5] === '{');
+        } else if (m[6]) { // sointu: melodia = ylin sävel
+            var inner = m[6];
+            var chordTie = inner.charAt(inner.length - 1) === '-';
+            var durM = inner.match(/\](\d+(?:\/\d*)?|\/\d*)?-?$/);
             var chordDur = hae5ParseDuration(durM ? durM[1] : '', unit);
             var pitches = (inner.substring(1, inner.indexOf(']'))
                 .match(/(?:\^\^|__|[\^_=])?[A-Ga-g][,']*/g) || []).map(pitchOf);
-            if (pitches.length) addNote(Math.max.apply(null, pitches), chordDur, grace);
-        } else if (m[6]) { // nuotti
-            var ns = m[6];
+            if (pitches.length) {
+                var addedChord = addNote(Math.max.apply(null, pitches), chordDur, grace);
+                if (addedChord && chordTie) addedChord.tieNext = true;
+            }
+        } else if (m[7]) { // nuotti
+            var ns = m[7];
             var tie = ns.charAt(ns.length - 1) === '-';
             var core = tie ? ns.substring(0, ns.length - 1) : ns;
             var ndurM = core.match(/[,']*(\d+(?:\/\d*)?|\/\d*)?$/);
             var ndur = hae5ParseDuration(ndurM ? ndurM[1] : '', unit);
             var added = addNote(pitchOf(core), ndur, grace);
             if (added && tie) added.tieNext = true;
-        } else if (m[7]) { // tauko
-            var rdurM = m[7].match(/(\d+(?:\/\d*)?|\/\d*)?$/);
+        } else if (m[8]) { // tauko
+            var rdurM = m[8].match(/(\d+(?:\/\d*)?|\/\d*)?$/);
             pos += hae5ParseDuration(rdurM ? rdurM[1] : '', unit) * pendingFactor;
             pendingFactor = 1.0;
         }
@@ -1867,78 +1975,20 @@ function hae5Search() {
 
 // Apufunktio, joka tarkistaa pysyvätkö kaikki nuotit annetun rajan alapuolella ohjelman omalla asteikolla
 function isNoteRangeOk(abc, trans, oct, maxNoteLimit) {
-    // 1. Otetaan talteen kappaleen etumerkintä (K:) sävellajin automaattisia merkkejä varten
-    var keyMatch = abc.match(/^K:\s*([A-G][b#]?)\s*([a-zA-Z]*)/m);
-    var keyAccidentals = {};
-    if (keyMatch) {
-        var keyBase = keyMatch[1];
-        var mode = keyMatch[2].toLowerCase().trim();
-        keyAccidentals = getKeyAccidentals(keyBase, mode);
+    // Vain melodiastemman sävelet, sävellajin etumerkit ja vaihdokset huomioiden
+    var pitches = melodyPitches(abc);
+    for (var i = 0; i < pitches.length; i++) {
+        var finalStep = pitches[i] + trans + (oct * 12) - 2;
+        if (finalStep > maxNoteLimit) return false;
     }
-
-    // 2. Haetaan kaikki kappaleen nuotit
-    var notes = abc.match(/([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/g) || [];
-    if (notes.length === 0) return true;
-
-    // 3. Käydään nuotit läpi ja lasketaan niiden absoluuttinen arvo transponoinnin jälkeen
-    for (var i = 0; i < notes.length; i++) {
-        var n = notes[i];
-        var m = n.match(/([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/);
-        var v = getPitchValue(m[2]);
-
-        // Huomioidaan sävellajin etumerkit, jos nuotilla ei ole omaa tilapäistä merkkiä
-        if (!m[1]) {
-            var step = m[2].toUpperCase();
-            if (keyAccidentals[step]) v += keyAccidentals[step];
-        }
-
-        // Huomioidaan tilapäiset ylennykset ja alennukset
-        if (m[1] === '^') v++; 
-        if (m[1] === '_') v--;
-        
-        // Huomioidaan oktaavimerkit (pilkut ja heittomerkit)
-        for (var j = 0; j < m[3].length; j++) { 
-            if (m[3][j] === ',') v -= 12; 
-            if (m[3][j] === "'") v += 12; 
-        }
-
-        // 4. Lasketaan LOPULLINEN sävelkorkeus ohjelman D-logiikalla (baseShift = 2)
-        var finalStep = v + trans + (oct * 12) - 2;
-
-        // Jos yksikin nuotti ylittää rajan (esim. 22), hylätään heti tämä transponointivaihtoehto
-        if (finalStep > maxNoteLimit) {
-            return false;
-        }
-    }
-    
-    return true; // Jos looppi pääsi loppuun, yksikään nuotti ei ollut liian korkea
+    return true;
 }
 
 
-// Apufunktio soivien nuottien laskemiseen (metatiedot, tekstit ja tanssiaskeleet ohitetaan)
+// Apufunktio soivien nuottien laskemiseen (vain melodiastemma)
 function hasEnoughPlayableNotes(abc) {
     if (!abc) return false;
-    
-    // 1. Jaetaan teksti riveihin ja otetaan mukaan VAIN ne rivit, joilla on tahtiviiva '|'
-    // Tämä pudottaa pois otsikot (T:), sävellajit (K:), tahtilajit (M:) ja pelkät tekstirivit
-    var lines = abc.split('\n');
-    var musicContent = "";
-    
-    for (var i = 0; i < lines.length; i++) {
-        var line = lines[i].trim();
-        if (line.includes('|')) {
-            musicContent += " " + line;
-        }
-    }
-    
-    // 2. Poistetaan hakasulkeet ja niiden sisältö (esim. [V:1] tai [r:ohje]) varmuuden vuoksi
-    musicContent = musicContent.replace(/\[[^\]]*\]/g, '');
-    
-    // 3. Etsitään vain varsinaiset nuotit A-G ja a-g tästä puhdistetusta musiikkisisällöstä
-    var notes = musicContent.match(/[A-Ga-g]/g) || [];
-    
-    // Palautetaan true vain, jos aitoja nuotteja tahtien sisällä on vähintään 4
-    return notes.length >= 4;
+    return melodyPitches(abc).length >= 4;
 }
 
 // --- MUUTETTU randomStrictSearch (Arvonta2) suodattimilla ---
@@ -1970,8 +2020,8 @@ function randomStrictSearch() {
         }
 		
         // --- SUODATIN 1: Pituus (vähintään 5 tahtia) ---
-        // Lasketaan pystyviivat | ABC-koodista
-        var barCount = (abc.match(/\|/g) || []).length;
+        // Lasketaan tahtiviivat vain melodiastemmasta
+        var barCount = (melodyBodyLines(abc).join(' ').match(/\|/g) || []).length;
         if (barCount <= 5) continue; // pystyviivojen eli tahtiviivojen vähimmäismäärä
 
         var keyMatch = abc.match(/^K:\s*([A-G][b#]?)\s*([a-zA-Z]*)/m);
@@ -1999,23 +2049,10 @@ function randomStrictSearch() {
                     var rate = countErrorRate(abc, trans, oct);
                     
                     if (rate <= 0.01) {
-                        // --- SUODATIN 2: Korkein sävel (max 24) ---
-                        var notes = abc.match(/([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/g) || [];
-                        var tooHigh = false;
-                        
-                        for (let n of notes) {
-                            var m = n.match(/([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/);
-                            var v = getPitchValue(m[2]);
-                            // Yksinkertaistettu pitch-laskenta suodatusta varten
-                            if (m[1] === '^') v++; if (m[1] === '_') v--;
-                            for (var j=0; j<m[3].length; j++) { if (m[3][j] === ',') v-=12; if (m[3][j]==="'") v+=12; }
-                            
-                            var finalStep = v + trans + (oct * 12) - 2;
-                            if (finalStep > 24) {    // korkein sallittu sävel 24 eli c4
-                                tooHigh = true;
-                                break;
-                            }
-                        }
+                        // --- SUODATIN 2: Korkein sävel (max 24), vain melodia
+                        var tooHigh = melodyPitches(abc).some(function(v) {
+                            return v + trans + (oct * 12) - 2 > 24;
+                        });
 
                         if (!tooHigh) {
                             document.getElementById('abcInput').value = abc;
@@ -2080,7 +2117,7 @@ async function randomStrictSearchLimited() {
             continue;
         }
 		
-        if ((abc.match(/\|/g) || []).length <= 5) continue;
+        if ((melodyBodyLines(abc).join(' ').match(/\|/g) || []).length <= 5) continue;
 
         var keyMatch = abc.match(/^K:\s*([A-G][b#]?)\s*([a-zA-Z]*)/m);
         if (!keyMatch) continue;
@@ -2148,21 +2185,13 @@ async function randomStrictSearchLimited() {
             continue;
         }
         
-        if ((abc.match(/\|/g) || []).length <= 5) continue; 
+        if ((melodyBodyLines(abc).join(' ').match(/\|/g) || []).length <= 5) continue; 
 
         var keyMatch = abc.match(/^K:\s*([A-G][b#]?)\s*([a-zA-Z]*)/m);
         if (!keyMatch) continue;
 
-        var rawNotes = abc.match(/([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/g) || [];
-        if (rawNotes.length === 0) continue;
-
-        var parsedPitches = rawNotes.map(n => {
-            var m = n.match(/([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/);
-            var v = getPitchValue(m[2]);
-            if (m[1] === '^') v++; if (m[1] === '_') v--;
-            for (var j=0; j<m[3].length; j++) { if (m[3][j] === ',') v-=12; if (m[3][j]==="'") v+=12; }
-            return v;
-        });
+        var parsedPitches = melodyPitches(abc);
+        if (parsedPitches.length === 0) continue;
 
         var startNote = keyMatch[1];
         var mode = (keyMatch[2] || "").toLowerCase().trim();
@@ -2209,42 +2238,17 @@ async function randomStrictSearchLimited() {
 
 
 function countErrorRate(abc, trans, oct) {
-var keyMatch = abc.match(/^K:\s*([A-G][b#]?)\s*([a-zA-Z]*)/m);
-var keyAccidentals = {};
-
-if (keyMatch){
-    var keyBase = keyMatch[1];
-    var mode = keyMatch[2].toLowerCase().trim();
-    mode = mode.trim();
-    keyAccidentals = getKeyAccidentals(keyBase, mode);
-}
-var notes = abc.match(/([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/g) || [];  
-if (notes.length === 0) return 1;  
-  
-  
-  
-var errCount = 0;  
-notes.forEach(n => {  
-    var m = n.match(/([\^_=]?)([A-Ga-g])([,']*)([0-9\/]*)/);  
-    var v = getPitchValue(m[2]);
-
-if (!m[1]) {
-    var step = m[2].toUpperCase();
-    if (keyAccidentals[step]) v += keyAccidentals[step];
-}  
-    if (m[1] === '^') v++; if (m[1] === '_') v--;  
-    for (var j=0; j<m[3].length; j++) { if (m[3][j] === ',') v-=12; if (m[3][j]==="'") v+=12; }  
-      
-   var s = v + trans + (oct * 12) - 2;  
-      if (trans === 7) {
-        var isAllowed = allowedD.indexOf(s) !== -1;
-        console.log(`D-DUURI TESTI: Nuotti ${n} -> Arvo ${s} -> Sallittu: ${isAllowed}`);
-    }
-    // Tarkistetaan uutta listaa vasten  
-    if (allowedD.indexOf(s) === -1) errCount++; 
-});  
-return errCount / notes.length;
-
+    // Vain melodiastemman sävelet; otsikoiden, huomautusten, koristeiden
+    // ja säestysstemman kirjaimia ei lasketa. Sävellajin etumerkit,
+    // tahdin tilapäiset etumerkit ja [K:...]-vaihdokset huomioidaan.
+    var pitches = melodyPitches(abc);
+    if (pitches.length === 0) return 1;
+    var errCount = 0;
+    pitches.forEach(function(v) {
+        var step = v + trans + (oct * 12) - 2;
+        if (allowedD.indexOf(step) === -1) errCount++;
+    });
+    return errCount / pitches.length;
 }
 
 document.getElementById('searchStrictBtn').onclick = async function() {
