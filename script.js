@@ -66,7 +66,7 @@ var urls = [
 	{ type: "Sekalaiset", url: "swedish2.js" },
 	{ type: "Sekalaiset", url: "norway1.js" },
 	{ type: "Sekalaiset", url: "norway1.js" },
-	{ type: "Sekalaiset", url: "dansk1.js" },
+	{ type: "Sekalaiset", url: "danks1.js" },
 	{ type: "Sekalaiset", url: "dansk2.js" },
 	{ type: "Sekalaiset", url: "dansk3.js" },
 	{ type: "Sekalaiset", url: "nordbeck.js" },
@@ -1495,6 +1495,376 @@ function searchWithSliderAndRangeLimit(maxNoteLimit) {
     }, 50);
 }
 
+// --- Hae 5 (prototyyppi): muunnoskustannuspisteytys ---
+// Toisin kuin Hae 3/4, Hae 5 ei rajaa pelkällä virheprosentilla vaan
+// järjestää kappaleet sen mukaan, kuinka paljon melodiaa pitää muuttaa
+// D-pitkähuilulle sopivaksi:
+//  - vain melodiarivit parsitaan (otsikoiden ym. kirjaimia ei lasketa nuoteiksi)
+//  - g2 -> g# on halpa muunnos (0,1), muut sopimattomat sävelet painavat
+//    täyden virheen verran tai enemmän etäisyyden mukaan
+//  - pitkät, tahdin alussa olevat ja fraasin päättävät sävelet painavat enemmän
+//  - erilaisista ongelmasävelistä ja korkealla pysyttelemisestä lisäpisteitä
+//  - kova yläraja c3 (askel 22), alaraja d1 (askel 0),
+//    viimeisen sävelen on oltava toonika
+//  - transponointi valitaan samalla pisteytyksellä
+// Liukusäädin ei rajaa Hae 5:n tuloksia; näytetään 200 parasta.
+var HAE5_STEP_NAMES = {0:'d1',1:'eb1',2:'e1',3:'f1',4:'f#1',5:'g1',6:'g#1',7:'a1',8:'bb1',9:'b1',10:'c2',11:'c#2',12:'d2',13:'eb2',14:'e2',15:'f2',16:'f#2',17:'g2',18:'g#2',19:'a2',20:'bb2',21:'b2',22:'c3',23:'c#3',24:'d3'};
+
+// Sävellajin etumerkit Hae 5:lle. Oma apufunktio, koska vanha
+// getKeyAccidentals muuttaa juuren isoiksi kirjaimiksi (Bb -> BB),
+// jolloin alennussävellajien etumerkit jäävät löytymättä.
+function hae5KeyAccidentals(root, mode) {
+    var semitones = {'C':0,'C#':1,'Db':1,'D':2,'D#':3,'Eb':3,'E':4,'F':5,'F#':6,'Gb':6,'G':7,'G#':8,'Ab':8,'A':9,'A#':10,'Bb':10,'B':11};
+    var reverse = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+    var val = semitones[root];
+    if (val === undefined) return {};
+    mode = (mode || '').toLowerCase();
+    if (mode.indexOf('min') !== -1 || mode === 'm') val += 3;
+    else if (mode.indexOf('dor') !== -1) val -= 2;
+    else if (mode.indexOf('mix') !== -1) val -= 7;
+    else if (mode.indexOf('lyd') !== -1) val -= 5;
+    else if (mode.indexOf('phr') !== -1) val -= 4;
+    else if (mode.indexOf('loc') !== -1) val -= 1;
+    var rel = reverse[((val % 12) + 12) % 12];
+    var sharpsOrder = ['F','C','G','D','A','E','B'];
+    var flatsOrder = ['B','E','A','D','G','C','F'];
+    var sharpCounts = {'G':1,'D':2,'A':3,'E':4,'B':5,'F#':6,'C#':7};
+    var flatCounts = {'F':1,'Bb':2,'Eb':3,'Ab':4,'Db':5,'Gb':6,'Cb':7};
+    var acc = {};
+    if (sharpCounts[rel]) {
+        for (var i = 0; i < sharpCounts[rel]; i++) acc[sharpsOrder[i]] = 1;
+    } else if (flatCounts[rel]) {
+        for (var j = 0; j < flatCounts[rel]; j++) acc[flatsOrder[j]] = -1;
+    }
+    return acc;
+}
+
+function hae5ParseDuration(str, unit) {
+    if (!str) return unit;
+    if (str.indexOf('/') !== -1) {
+        var parts = str.split('/');
+        var num = parts[0] ? parseInt(parts[0], 10) : 1;
+        var den = parts[1] ? parseInt(parts[1], 10) : 2;
+        return unit * num / den;
+    }
+    return unit * parseInt(str, 10);
+}
+
+// Parsii ABC:stä vain melodian: sävelkorkeudet (C=0), kestot neljäsosina,
+// sijainti tahdissa ja fraasinpäätökset. Palauttaa null, jos K:-rivi puuttuu.
+function hae5ParseMelody(abc) {
+    if (!abc) return null;
+    if (abc.indexOf('\\n') !== -1) abc = abc.replace(/\\n/g, '\n').replace(/\\\//g, '/');
+    var keyMatch = abc.match(/^K:[ \t]*([A-G][b#]?)[ \t]*([A-Za-z]*)/m);
+    if (!keyMatch) return null;
+    var root = keyMatch[1];
+    var mode = (keyMatch[2] || '').toLowerCase();
+    var kacc = hae5KeyAccidentals(root, mode);
+    var lMatch = abc.match(/^L:\s*1\/(\d+)/m);
+    var unit = lMatch ? 4 / parseInt(lMatch[1], 10) : 0.5;
+    var meterMatch = abc.match(/^M:\s*(.*)$/m);
+    var meter = meterMatch ? meterMatch[1].trim() : '4/4';
+    var beat = 1.0;
+    if (meter === '6/8' || meter === '9/8' || meter === '12/8' || meter === '3/8') {
+        beat = 1.5;
+    } else {
+        var mm = meter.match(/^(\d+)\/(\d+)/);
+        if (mm) beat = 4 / parseInt(mm[2], 10);
+    }
+
+    var lines = [];
+    var inMusic = false;
+    abc.split('\n').forEach(function(line) {
+        if (/^K:/.test(line)) { inMusic = true; return; }
+        if (!inMusic) return;
+        if (line.indexOf('%%') === 0 || /^[A-Za-z]:/.test(line)) return;
+        line = line.replace(/%\d+/g, '');   // tahtinumeromerkinnät, musiikki jatkuu
+        line = line.replace(/%.*$/, '');    // kommentit
+        lines.push(line);
+    });
+    var s = lines.join('\n')
+        .replace(/"[^"]*"/g, '')            // sointumerkit ja huomiot
+        .replace(/![^!]*!/g, '')            // koristeet
+        .replace(/\[[A-Za-z]:[^\]]*\]/g, ''); // rivinsisäiset kentät [V:1] ym.
+
+    var BASE = {C:0, D:2, E:4, F:5, G:7, A:9, B:11};
+    var notes = [];
+    var barAcc = {};
+    var bar = 0, pos = 0.0;
+    var pendingFactor = 1.0;
+    var tupletLeft = 0, tupletFactor = 1.0;
+    var grace = false;
+
+    function pitchOf(noteStr) {
+        var m = noteStr.match(/^(\^\^|__|[\^_=])?([A-Ga-g])([,']*)/);
+        var acc = m[1], letter = m[2], octs = m[3];
+        var v = BASE[letter.toUpperCase()] + (letter === letter.toLowerCase() ? 12 : 0);
+        for (var i = 0; i < octs.length; i++) v += (octs[i] === "'") ? 12 : -12;
+        var accKey = letter.toUpperCase() + '_' + Math.floor(v / 12);
+        if (acc) {
+            var delta = {'^':1, '^^':2, '_':-1, '__':-2, '=':0}[acc];
+            barAcc[accKey] = delta;
+            v += delta;
+        } else if (barAcc[accKey] !== undefined) {
+            v += barAcc[accKey];
+        } else if (kacc[letter.toUpperCase()]) {
+            v += kacc[letter.toUpperCase()];
+        }
+        return v;
+    }
+
+    function addNote(pitch, dur, isGrace) {
+        var d = dur * pendingFactor;
+        if (tupletLeft > 0) { d *= tupletFactor; tupletLeft--; }
+        pendingFactor = 1.0;
+        if (d <= 0) return null; // nollakestoiset = toinen ääni, ei melodiaa
+        if (isGrace) d = Math.min(d, unit * 0.25);
+        var prev = notes[notes.length - 1];
+        if (prev && prev.tieNext && prev.pitch === pitch && !isGrace) {
+            prev.dur += d;
+            prev.tieNext = false;
+            pos += d;
+            return prev;
+        }
+        var n = {pitch: pitch, dur: d, pos: pos, bar: bar, grace: !!isGrace, tieNext: false, phraseEnd: false};
+        notes.push(n);
+        pos += d;
+        return n;
+    }
+
+    var tokenRe = /(\|\||:\||\|:|::|\||\[\d|\])|(\(\d+(?::\d+){0,2})|(>+|<+)|([{}])|(\[[^\]]+\](?:\d+(?:\/\d*)?|\/\d*)?)|((?:\^\^|__|[\^_=])?[A-Ga-g][,']*(?:\d+(?:\/\d*)?|\/\d*)?-?)|([zxZX](?:\d+(?:\/\d*)?|\/\d*)?)|(.)/g;
+    var m;
+    while ((m = tokenRe.exec(s)) !== null) {
+        if (m[1]) { // tahtiviiva
+            if (m[1] === ']') continue;
+            if (notes.length && (m[1] === '||' || m[1] === ':|' || m[1] === '::' || m[1][0] === '[')) {
+                notes[notes.length - 1].phraseEnd = true;
+            }
+            bar++; pos = 0.0; barAcc = {};
+        } else if (m[2]) { // trioli ym.
+            var num = parseInt(m[2].substring(1).split(':')[0], 10);
+            tupletLeft = num;
+            tupletFactor = {2:1.5, 3:2/3, 4:0.75, 5:0.8, 6:2/3, 7:6/7, 8:0.75, 9:2/3}[num] || 1.0;
+        } else if (m[3]) { // pisteellinen rytmi > <
+            var k = m[3].length;
+            var prevN = notes[notes.length - 1];
+            if (m[3][0] === '>') {
+                if (prevN) { var extra = prevN.dur * (1 - Math.pow(0.5, k)); prevN.dur += extra; pos += extra; }
+                pendingFactor = Math.pow(0.5, k);
+            } else {
+                if (prevN) { var cut = prevN.dur * (1 - Math.pow(0.5, k)); prevN.dur -= cut; pos -= cut; }
+                pendingFactor = 2 - Math.pow(0.5, k);
+            }
+        } else if (m[4]) { // korusävelet { }
+            grace = (m[4] === '{');
+        } else if (m[5]) { // sointu: melodia = ylin sävel
+            var inner = m[5];
+            var durM = inner.match(/\](\d+(?:\/\d*)?|\/\d*)?$/);
+            var chordDur = hae5ParseDuration(durM ? durM[1] : '', unit);
+            var pitches = (inner.substring(1, inner.indexOf(']'))
+                .match(/(?:\^\^|__|[\^_=])?[A-Ga-g][,']*/g) || []).map(pitchOf);
+            if (pitches.length) addNote(Math.max.apply(null, pitches), chordDur, grace);
+        } else if (m[6]) { // nuotti
+            var ns = m[6];
+            var tie = ns.charAt(ns.length - 1) === '-';
+            var core = tie ? ns.substring(0, ns.length - 1) : ns;
+            var ndurM = core.match(/[,']*(\d+(?:\/\d*)?|\/\d*)?$/);
+            var ndur = hae5ParseDuration(ndurM ? ndurM[1] : '', unit);
+            var added = addNote(pitchOf(core), ndur, grace);
+            if (added && tie) added.tieNext = true;
+        } else if (m[7]) { // tauko
+            var rdurM = m[7].match(/(\d+(?:\/\d*)?|\/\d*)?$/);
+            pos += hae5ParseDuration(rdurM ? rdurM[1] : '', unit) * pendingFactor;
+            pendingFactor = 1.0;
+        }
+        // muut merkit ohitetaan
+    }
+    if (notes.length) notes[notes.length - 1].phraseEnd = true;
+    return {root: root, mode: mode, meter: meter, beat: beat, notes: notes, bars: bar};
+}
+
+// Pisteyttää yhden transponoinnin. shift = trans + oct*12 - 2 (D-logiikka).
+// Palauttaa null, jos sävelalue tai loppusävel ei kelpaa.
+function hae5Score(parsed, shift, target) {
+    var notes = parsed.notes;
+    if (!notes.length) return null;
+    var steps = notes.map(function(n) { return n.pitch + shift; });
+    var maxStep = Math.max.apply(null, steps);
+    var minStep = Math.min.apply(null, steps);
+    if (maxStep > 22 || minStep < 0) return null;
+    var finalStep = steps[steps.length - 1];
+    if (allowedD.indexOf(finalStep) === -1 && finalStep !== 17) return null;
+    if (target !== undefined && ((finalStep % 12) + 12) % 12 !== ((target - 2) % 12 + 12) % 12) return null;
+
+    var num = 0.0, den = 0.0;
+    var rawErr = 0, gCount = 0, hard = {};
+    var highDur = 0.0, totalDur = 0.0;
+    notes.forEach(function(n, i) {
+        var st = steps[i];
+        var w = Math.sqrt(Math.max(n.dur, 0.01));
+        if (n.grace) w *= 0.25;
+        if (Math.abs(n.pos) < 1e-6) w *= 1.4;
+        else if (Math.abs(n.pos / parsed.beat - Math.round(n.pos / parsed.beat)) < 1e-6) w *= 1.15;
+        if (n.phraseEnd) w *= 2.0;
+        var c;
+        if (harmonicOpen.indexOf(st) !== -1) c = 0.0;
+        else if (harmonicClosed.indexOf(st) !== -1) c = 0.01;
+        else if (harmonicHalf.indexOf(st) !== -1) c = 0.03;
+        else if (st === 17) { c = 0.10; gCount++; rawErr++; }        // g2 -> g#
+        else if (st === 5) { c = 0.25; rawErr++; hard[st] = (hard[st] || 0) + 1; } // g1 -> g#1
+        else {
+            var dist = Math.min.apply(null, allowedD.map(function(a) { return Math.abs(st - a); }));
+            c = 1.0 + 0.5 * (dist - 1);
+            rawErr++;
+            hard[st] = (hard[st] || 0) + 1;
+        }
+        num += w * c;
+        den += w;
+        totalDur += n.dur;
+        if (st >= 20) highDur += n.dur;
+    });
+    var base = den ? 100 * num / den : 999;
+    var distinctHard = Object.keys(hard).length;
+    var score = base + 0.4 * distinctHard + 3.0 * (totalDur ? highDur / totalDur : 0);
+    return {
+        score: score,
+        rawErrPct: 100 * rawErr / notes.length,
+        maxStep: maxStep,
+        gCount: gCount,
+        hard: hard
+    };
+}
+
+var searchHae5Btn = document.getElementById('searchHae5Btn');
+if (searchHae5Btn) {
+    searchHae5Btn.onclick = function() {
+        hideUndo();
+        hae5Search();
+    };
+}
+
+function hae5Search() {
+    var query = document.getElementById('searchInput').value.toLowerCase().trim();
+    var resultsDiv = document.getElementById('searchResults');
+    resultsDiv.innerHTML = "Etsitään Hae 5 -pisteytyksellä (muunnoskustannus, max c3)...";
+    resultsDiv.style.display = "block";
+
+    setTimeout(function() {
+        var candidates = getFilteredLibrary();
+        if (query !== "") {
+            candidates = candidates.filter(function(f) {
+                var abc = f.abc || f.notation || f.content || "";
+                var title  = (abc.match(/^T:\s*(.*)/m) || ["", ""])[1].toLowerCase();
+                var origin = (abc.match(/^O:\s*(.*)/m) || ["", ""])[1].toLowerCase();
+                var source = (abc.match(/^S:\s*(.*)/m) || ["", ""])[1].toLowerCase();
+                return title.includes(query) || origin.includes(query) || source.includes(query);
+            });
+        }
+
+        var semitones = {'C':0,'C#':1,'Db':1,'D':2,'D#':3,'Eb':3,'E':4,'F':5,'F#':6,'Gb':6,'G':7,'G#':8,'Ab':8,'A':9,'A#':10,'Bb':10,'B':11};
+        var scored = [];
+        var batchIndex = 0;
+
+        // Käsitellään erissä, ettei selain jäädy isolla lähteellä
+        function processBatch() {
+        var batch = candidates.slice(batchIndex, batchIndex + 2000);
+        batch.forEach(function(item) {
+            if (!item) return;
+            var abc = item.abc || item.notation || item.content || "";
+            if (!abc || abc.length > 30000) return;
+            var parsed = hae5ParseMelody(abc);
+            if (!parsed || parsed.notes.length < 16 || parsed.bars < 4) return;
+
+            var startVal = semitones[parsed.root] || 0;
+            var targets = getTargetTranspositions(parsed.mode);
+            var seenShifts = {};
+            var best = null, bestTrans = 0, bestOct = 0;
+            targets.forEach(function(targetVal) {
+                [targetVal - startVal, targetVal - startVal + 12, targetVal - startVal - 12].forEach(function(trans) {
+                    [-1, 0, 1].forEach(function(oct) {
+                        var shift = trans + oct * 12 - 2;
+                        if (seenShifts[shift]) return;
+                        seenShifts[shift] = true;
+                        var sc = hae5Score(parsed, shift, targetVal);
+                        if (sc && (!best || sc.score < best.score)) {
+                            best = sc; bestTrans = trans; bestOct = oct;
+                        }
+                    });
+                });
+            });
+            if (!best) return;
+
+            var titleMatch  = abc.match(/^T:\s*(.*)/m);
+            var originMatch = abc.match(/^O:\s*(.*)/m);
+            var sourceMatch = abc.match(/^S:\s*(.*)/m);
+            scored.push({
+                abc: abc,
+                title: titleMatch ? titleMatch[1].trim() : "Nimetön",
+                origin: originMatch ? originMatch[1].trim() : "",
+                source: sourceMatch ? sourceMatch[1].trim() : "",
+                score: best.score,
+                rawErrPct: best.rawErrPct,
+                gCount: best.gCount,
+                hard: best.hard,
+                maxStep: best.maxStep,
+                trans: bestTrans,
+                oct: bestOct
+            });
+        });
+        batchIndex += batch.length;
+        if (batchIndex < candidates.length) {
+            resultsDiv.innerHTML = "Etsitään Hae 5 -pisteytyksellä... " + Math.round(100 * batchIndex / candidates.length) + " %";
+            setTimeout(processBatch, 0);
+            return;
+        }
+        finishSearch();
+        }
+
+        function finishSearch() {
+        scored.sort(function(a, b) { return a.score - b.score; });
+        var top = scored.slice(0, 200);
+
+        var filtered = top.map(function(r, idx) {
+            var hardText = Object.keys(r.hard).sort(function(a, b) { return a - b; })
+                .map(function(st) { return (HAE5_STEP_NAMES[st] || st) + "×" + r.hard[st]; }).join(", ");
+            var displayTitle = (idx + 1) + ". " + r.title
+                + (r.origin ? " (" + r.origin + ")" : "")
+                + (r.source ? " [" + r.source + "]" : "")
+                + " — pisteet " + r.score.toFixed(2).replace('.', ',')
+                + " · virhe " + r.rawErrPct.toFixed(0) + " %"
+                + " · g2→g# ×" + r.gCount
+                + " · max " + (HAE5_STEP_NAMES[r.maxStep] || r.maxStep)
+                + (hardText ? " · ongelmat: " + hardText : "");
+            return {
+                item: { name: displayTitle, abc: r.abc },
+                oct: r.oct,
+                trans: r.trans,
+                useTransposition: true
+            };
+        });
+
+        renderResults(filtered);
+        if (filtered.length > 0) {
+            var info = document.createElement('div');
+            info.style = "margin: 10px 0; font-size: 0.9em;";
+            info.textContent = "Hae 5: " + scored.length + " kappaletta läpäisi ehdot (max c3, viimeinen sävel toonika), näytetään " + filtered.length + " parasta muunnoskustannuksen mukaan.";
+            resultsDiv.insertBefore(info, resultsDiv.firstChild);
+
+            var addAllBtn = document.createElement('button');
+            addAllBtn.innerHTML = "⭐ Lisää kaikki hakutulokset suosikkeihin";
+            addAllBtn.className = "add-all-favorites-btn";
+            addAllBtn.style = "display: block; width: 100%; margin: 10px 0; padding: 10px; background: #ffc107; border: none; border-radius: 5px; cursor: pointer; font-weight: bold;";
+            addAllBtn.onclick = function() {
+                addAllResultsToFavorites(filtered);
+            };
+            resultsDiv.insertBefore(addAllBtn, resultsDiv.firstChild);
+        }
+        }
+        processBatch();
+    }, 50);
+}
+// --- Hae 5 loppuu ---
+
 // Apufunktio, joka tarkistaa pysyvätkö kaikki nuotit annetun rajan alapuolella ohjelman omalla asteikolla
 function isNoteRangeOk(abc, trans, oct, maxNoteLimit) {
     // 1. Otetaan talteen kappaleen etumerkintä (K:) sävellajin automaattisia merkkejä varten
@@ -1978,7 +2348,13 @@ function renderResults(res) {
 
 resultsDiv.style.display = "none";
 
-    autoTransposeFromKey(abcInput.value);
+    if (r.useTransposition) {
+        // Hae 5 valitsi transponoinnin pisteytyksellä, käytetään sitä sellaisenaan
+        window.currentTranspose = r.trans;
+        window.currentOctave = r.oct;
+    } else {
+        autoTransposeFromKey(abcInput.value);
+    }
 
     processAbc();
 

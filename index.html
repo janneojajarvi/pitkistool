@@ -33,7 +33,8 @@
       <li style="margin-bottom:8px;"><strong>Hae:</strong> Etsi biisin nimen, soittajan, tanssilajin tai paikan perusteella.</li>
       <li style="margin-bottom:8px;"><strong>Hae 2:</strong> Etsii kappaleita, joiden sävelistä 90% sopii pitkähuilulle.</li>
       <li style="margin-bottom:8px;"><strong>Hae 3:</strong> Sama kuin Hae 2, mutta virheprosenttiraja säädetään liukusäätimellä.</li>
-      <li style="margin-bottom:8px;"><strong>Hae 4:</strong> Sama kuin Hae 3, mutta suodattaa pois kaikki c3 (22) korkeammat sävelet.</li>   
+      <li style="margin-bottom:8px;"><strong>Hae 4:</strong> Sama kuin Hae 3, mutta suodattaa pois kaikki c3 (22) korkeammat sävelet.</li>
+      <li style="margin-bottom:8px;"><strong>Hae 5:</strong> Prototyyppi. Järjestää kappaleet muunnoskustannuspisteillä pelkän virheprosentin sijaan: vain melodiarivit parsitaan, g2→g# on halpa muunnos, pitkät ja fraasin päättävät sävelet painavat enemmän, korkein sävel enintään c3 ja viimeisen sävelen on oltava toonika. Liukusäädin ei rajaa tuloksia; näytetään 200 parasta pistejärjestyksessä.</li>
       
       <hr style="border:0; border-top:1px solid #eee; margin:10px 0;">
       
@@ -79,6 +80,7 @@
       <button id="searchStrictBtn" style="background: #e83e8c;">Hae 2</button>
       <button id="searchStrictLimitedBtn" style="background: #17a2b8; color: white;">Hae 3</button>
       <button id="searchStrictC3Btn" style="background: #28a745; color: white;">Hae 4</button>
+      <button id="searchHae5Btn" style="background: #6610f2; color: white;" title="Järjestää kappaleet muunnoskustannuspisteillä: g2→g# on halpa, max c3, viimeinen sävel toonika">Hae 5</button>
       <button id="randomBtn" style="background: #6f42c1;">🎲 Arvonta</button>
       <button id="randomStrictBtn">🎲 2</button>
       <button id="randomStrictLimitedBtn" style="background: #e83e8c;">🎲 3</button>
