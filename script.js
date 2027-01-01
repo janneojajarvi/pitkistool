@@ -247,8 +247,12 @@ function getFilteredLibrary() {
 }
 
 function getRelativeMajor(root, mode){
-var semitones = {'C':0,'C#':1,'Db':1,'D':2,'D#':3,'Eb':3,'E':4,'F':5,'F#':6,'Gb':6,'G':7,'G#':8,'Ab':8,'A':9,'A#':10,'Bb':10,'B':11};
-var reverse = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+var semitones = {'C':0,'C#':1,'Db':1,'D':2,'D#':3,'Eb':3,'E':4,'F':5,'F#':6,'Gb':6,'G':7,'G#':8,'Ab':8,'A':9,'A#':10,'Bb':10,'B':11,'Cb':11};
+// Suhteellinen duuri nimetään juuren kirjoitustavan mukaan: b-juuri -> b-duuri
+// (Db eikä C#, Gb eikä F#), #-juuri -> #-duuri. Muuten etumerkit osuvat
+// vääriin sävelkirjaimiin (esim. Ebdor luettaisiin C#-duurin ylennysillä).
+var reverseSharp = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+var reverseFlat = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','Cb'];
 
 var val = semitones[root];
 if (val === undefined) return root;
@@ -256,10 +260,12 @@ if (mode.includes("min") || mode === "m") val += 3;
 if (mode.includes("dor")) val -= 2;
 if (mode.includes("mix")) val -= 7;
 if (mode.includes("lyd")) val -= 5;
+if (mode.includes("phr")) val -= 4;
+if (mode.includes("loc")) val += 1;
 
 val = (val + 120) % 12;
 
-return reverse[val];
+return (root.indexOf('#') !== -1 ? reverseSharp : reverseFlat)[val];
 }
   
 function getKeyAccidentals(key, mode) {
@@ -1621,8 +1627,12 @@ var HAE5_STEP_NAMES = {0:'d1',1:'eb1',2:'e1',3:'f1',4:'f#1',5:'g1',6:'g#1',7:'a1
 // getKeyAccidentals muuttaa juuren isoiksi kirjaimiksi (Bb -> BB),
 // jolloin alennussävellajien etumerkit jäävät löytymättä.
 function hae5KeyAccidentals(root, mode) {
-    var semitones = {'C':0,'C#':1,'Db':1,'D':2,'D#':3,'Eb':3,'E':4,'F':5,'F#':6,'Gb':6,'G':7,'G#':8,'Ab':8,'A':9,'A#':10,'Bb':10,'B':11};
-    var reverse = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+    var semitones = {'C':0,'C#':1,'Db':1,'D':2,'D#':3,'Eb':3,'E':4,'F':5,'F#':6,'Gb':6,'G':7,'G#':8,'Ab':8,'A':9,'A#':10,'Bb':10,'B':11,'Cb':11};
+    // Suhteellinen duuri nimetään juuren kirjoitustavan mukaan: b-juuri -> b-duuri
+    // (Db eikä C#, Gb eikä F#), #-juuri -> #-duuri. Muuten etumerkit osuvat
+    // vääriin sävelkirjaimiin (esim. Ebdor luettaisiin C#-duurin ylennysillä).
+    var reverseSharp = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+    var reverseFlat = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','Cb'];
     var val = semitones[root];
     if (val === undefined) return {};
     mode = (mode || '').toLowerCase();
@@ -1631,8 +1641,8 @@ function hae5KeyAccidentals(root, mode) {
     else if (mode.indexOf('mix') !== -1) val -= 7;
     else if (mode.indexOf('lyd') !== -1) val -= 5;
     else if (mode.indexOf('phr') !== -1) val -= 4;
-    else if (mode.indexOf('loc') !== -1) val -= 1;
-    var rel = reverse[((val % 12) + 12) % 12];
+    else if (mode.indexOf('loc') !== -1) val += 1;
+    var rel = (root.indexOf('#') !== -1 ? reverseSharp : reverseFlat)[((val % 12) + 12) % 12];
     var sharpsOrder = ['F','C','G','D','A','E','B'];
     var flatsOrder = ['B','E','A','D','G','C','F'];
     var sharpCounts = {'G':1,'D':2,'A':3,'E':4,'B':5,'F#':6,'C#':7};
